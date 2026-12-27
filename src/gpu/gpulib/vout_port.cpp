@@ -432,6 +432,28 @@ static inline void GPU_BlitCopy(const void*__restrict__ src, u16*__restrict__ ds
 }
 
 
+// Fixed-width software scalers expect a full scanline. A game can set
+// a narrower GP1 display range and keep textures beside the framebuffer.
+// Center only the active pixels, as in the unscaled output path.
+static inline const void *display_row(const u16 *vram, unsigned offset,
+		int nominal, int active, bool rgb24, u32 *scratch)
+{
+	if (active >= nominal)
+		return vram + offset;
+
+	const unsigned bytes = rgb24 ? 3 : 2;
+	const unsigned size = active * bytes;
+	const unsigned tail = (1024u * 512 - offset) * 2;
+	u8 *dst = (u8 *)scratch + (nominal - active) / 2 * bytes;
+	if (size <= tail)
+		memcpy(dst, vram + offset, size);
+	else {
+		memcpy(dst, vram + offset, tail);
+		memcpy(dst + tail, vram, size - tail);
+	}
+	return scratch;
+}
+
 // Basically an adaption of old gpu_unai/gpu.cpp's gpuVideoOutput() that
 //  assumes 320x240 destination resolution (for now)
 // TODO: clean up / improve / add HW scaling support
@@ -457,6 +479,11 @@ void vout_update(void)
 
 	if (w0 == 0 || h0 == 0)
 		return;
+	if (w1 <= 0) {
+		memset(SCREEN, 0, SCREEN_WIDTH * SCREEN_HEIGHT * sizeof(u16));
+		video_flip();
+		return;
+	}
 
 	bool isRGB24 = gpu.status.rgb24;
 	u16* dst16 = SCREEN;
@@ -484,10 +511,15 @@ void vout_update(void)
 		int incY = (h0 == 480) ? 2 : 1;
 		h0 = ((h0 == 480) ? 2048 : 1024);
 
+		// The margins stay black for every row of this frame.
+		u32 scratch[640 * 3 / sizeof(u32)];
+		if (w1 < w0)
+			memset(scratch, 0, sizeof(scratch));
+
 		switch (w0) {
 			case 256: {
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWWDWW(src16 + src16_offs, dst16, isRGB24);
+					GPU_BlitWWDWW(display_row(src16, src16_offs, 256, w1, isRGB24, scratch), dst16, isRGB24);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
@@ -496,7 +528,7 @@ void vout_update(void)
 
 			case 368: {
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWWWWWWWWS(src16 + src16_offs, dst16, isRGB24, 4);
+					GPU_BlitWWWWWWWWS(display_row(src16, src16_offs, 368, w1, isRGB24, scratch), dst16, isRGB24, 4);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
@@ -505,9 +537,9 @@ void vout_update(void)
 
 			case 320: {
 				// Ensure 32-bit alignment for GPU_BlitWW() blitter:
-				src16_offs &= ~1;
+				if (w1 >= w0) src16_offs &= ~1;
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWW(src16 + src16_offs, dst16, isRGB24);
+					GPU_BlitWW(display_row(src16, src16_offs, 320, w1, isRGB24, scratch), dst16, isRGB24);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
@@ -516,7 +548,7 @@ void vout_update(void)
 
 			case 384: {
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWWWWWS(src16 + src16_offs, dst16, isRGB24);
+					GPU_BlitWWWWWS(display_row(src16, src16_offs, 384, w1, isRGB24, scratch), dst16, isRGB24);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
@@ -525,7 +557,7 @@ void vout_update(void)
 
 			case 512: {
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWWSWWSWS(src16 + src16_offs, dst16, isRGB24);
+					GPU_BlitWWSWWSWS(display_row(src16, src16_offs, 512, w1, isRGB24, scratch), dst16, isRGB24);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
@@ -534,7 +566,7 @@ void vout_update(void)
 
 			case 640: {
 				for (int y1 = y0 + h1; y0 < y1; y0 += incY) {
-					GPU_BlitWS(src16 + src16_offs, dst16, isRGB24);
+					GPU_BlitWS(display_row(src16, src16_offs, 640, w1, isRGB24, scratch), dst16, isRGB24);
 					dst16 += SCREEN_WIDTH;
 					src16_offs = (src16_offs + h0) & src16_offs_msk;
 				}
